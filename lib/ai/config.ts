@@ -82,7 +82,9 @@ export function resolveAIConfig(): AIConfig | null {
     baseUrl,
     apiKey,
     model,
-    maxTokens: num('AI_MAX_TOKENS', 2000),
+    // 推理型模型（deepseek-v4.1、qwen3 等）会先消耗大量 token 思考，2000 常常只够思考、
+    // 正文被截断成空字符串，所以默认给到 3000；可用 AI_MAX_TOKENS 覆盖。
+    maxTokens: num('AI_MAX_TOKENS', 3000),
     temperature: num('AI_TEMPERATURE', 0.7),
   };
 }

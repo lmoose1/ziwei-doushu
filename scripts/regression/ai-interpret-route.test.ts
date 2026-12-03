@@ -13,6 +13,8 @@ import type { AddressInfo } from 'node:net';
 import { generateChart } from '../../lib/ziwei/algorithm';
 
 let lastBody: { model?: string; messages?: { role: string; content: string }[] } = {};
+/** 置 true 后假服务只发 reasoning 不发 content，用来验证「空正文兜底」 */
+let reasoningOnly = false;
 
 const server = createServer((req, res) => {
   let raw = '';
@@ -20,6 +22,12 @@ const server = createServer((req, res) => {
   req.on('end', () => {
     try { lastBody = JSON.parse(raw); } catch { lastBody = {}; }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (reasoningOnly) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: '想了很久…' } }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
     for (const piece of ['【结论】', '命宫在午，', '天魁坐命。']) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`);
     }
@@ -85,6 +93,19 @@ async function main() {
   const err = await res.json() as { error: string };
   assert.equal(err.error, 'ai_not_configured');
   process.env.AI_API_KEY = savedKey;
+
+  // ── 3.5) 只吐思考不吐正文 → 必须有兜底提示，不能空白 ──────────
+  reasoningOnly = true;
+  res = await interpret(new Request('http://localhost/api/interpret', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chart, messages: [{ role: 'user', content: '看命格' }] }),
+  }));
+  assert.equal(res.status, 200);
+  const emptyText = await res.text();
+  assert.match(emptyText, /只返回了推理过程/, '空正文时必须给兜底提示');
+  assert.ok(emptyText.trimEnd().endsWith('data: [DONE]'));
+  reasoningOnly = false;
 
   // ── 4) 合盘：两盘都进提示 ───────────────────────────────────
   const chartB = generateChart({ year: 1993, month: 8, day: 3, hour: 2, gender: 'female' });

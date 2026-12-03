@@ -63,9 +63,20 @@ export async function openChatStream(
   const upstream = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  // 统计已发出的正文字数：推理型模型可能把 token 预算全花在 reasoning 上，
+  // 正文一个字都没出——这时要给前端一句可读提示，不能留一个空气泡。
+  let emitted = 0;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
+      /** 收尾：正文一个字都没出时补一句提示，避免前端出现空气泡 */
+      const finish = () => {
+        if (emitted === 0) {
+          controller.enqueue(frame('（模型这次只返回了推理过程、没有正文，可能是 token 上限不够。请重试，或把 AI_MAX_TOKENS 调大。）'));
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      };
       try {
         while (true) {
           const { done, value } = await upstream.read();
@@ -82,21 +93,19 @@ export async function openChatStream(
             const data = line.slice(5).trim();
             if (!data) continue;
             if (data === '[DONE]') {
-              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-              controller.close();
+              finish();
               return;
             }
             try {
               const json = JSON.parse(data);
               const text = json.choices?.[0]?.delta?.content ?? '';
-              if (text) controller.enqueue(frame(text));
+              if (text) { emitted += text.length; controller.enqueue(frame(text)); }
             } catch {
               // 上游偶发心跳/注释帧，跳过
             }
           }
         }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
+        finish();
       } catch (e) {
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: 'stream_interrupted' })}\n\n`));
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
