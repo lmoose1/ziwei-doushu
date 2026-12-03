@@ -1,0 +1,92 @@
+/**
+ * AI 供应商配置 —— 兼容一切 OpenAI 协议的 /chat/completions 接口。
+ *
+ * 优先级：通用变量（AI_BASE_URL / AI_API_KEY / AI_MODEL）> AI_PROVIDER 预设 > 无。
+ * 缺 key 时 `resolveAIConfig()` 返回 null，路由据此回 503 并给出可读提示，
+ * 绝不静默退回「假装有解读」的假数据。
+ */
+
+export interface AIConfig {
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  /** 单次请求最大 token，默认 2000 */
+  maxTokens: number;
+  temperature: number;
+}
+
+/**
+ * 已知供应商预设。
+ * mimo（小米）自建/兼容网关的 baseUrl 与模型名各家不同，故不设默认值，
+ * 必须由 MIMO_BASE_URL / MIMO_MODEL 显式给出。
+ */
+const PRESETS: Record<string, { baseUrl?: string; model?: string; keyEnv: string[] }> = {
+  deepseek: {
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    keyEnv: ['DEEPSEEK_API_KEY'],
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    keyEnv: ['OPENAI_API_KEY'],
+  },
+  moonshot: {
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+    keyEnv: ['MOONSHOT_API_KEY'],
+  },
+  zhipu: {
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+    keyEnv: ['ZHIPU_API_KEY'],
+  },
+  mimo: {
+    keyEnv: ['MIMO_API_KEY'],
+  },
+};
+
+function env(name: string): string | undefined {
+  const v = process.env[name];
+  return v && v.trim() ? v.trim() : undefined;
+}
+
+function num(name: string, fallback: number): number {
+  const raw = env(name);
+  const n = raw ? Number(raw) : NaN;
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * 解析当前环境的 AI 配置。
+ * @returns 配置对象；缺 key / baseUrl / model 时返回 null（调用方回 503）
+ */
+export function resolveAIConfig(): AIConfig | null {
+  const providerName = env('AI_PROVIDER')?.toLowerCase();
+  const preset = providerName ? PRESETS[providerName] : undefined;
+
+  const presetKey = preset ? preset.keyEnv.map(env).find(Boolean) : undefined;
+  const apiKey = env('AI_API_KEY') ?? presetKey;
+  // mimo 这类没有默认 baseUrl 的供应商，只能读 MIMO_BASE_URL / MIMO_MODEL
+  const presetBase = preset?.baseUrl ?? (providerName ? env(`${providerName.toUpperCase()}_BASE_URL`) : undefined);
+  const presetModel = preset?.model ?? (providerName ? env(`${providerName.toUpperCase()}_MODEL`) : undefined);
+
+  const baseUrl = (env('AI_BASE_URL') ?? presetBase)?.replace(/\/+$/, '');
+  const model = env('AI_MODEL') ?? presetModel;
+
+  if (!apiKey || !baseUrl || !model) return null;
+
+  return {
+    provider: providerName ?? 'custom',
+    baseUrl,
+    apiKey,
+    model,
+    maxTokens: num('AI_MAX_TOKENS', 2000),
+    temperature: num('AI_TEMPERATURE', 0.7),
+  };
+}
+
+/** 给缺少配置时用的可读提示（不含任何密钥信息） */
+export const MISSING_CONFIG_HINT =
+  'AI 解读未启用：服务端缺少 API Key。请设置 AI_PROVIDER 与对应的 Key（例如 AI_PROVIDER=deepseek + DEEPSEEK_API_KEY），配好后重试。';

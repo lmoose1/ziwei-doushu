@@ -66,6 +66,8 @@ export default function HemingPage() {
   const [analysisError, setAnalysisError] = useState(false);
   // 开源版不含 /api/heming：接口 404 时单独说明，而不是让用户反复重试
   const [apiMissing, setApiMissing] = useState(false);
+  // 服务端给的可读原因（503 没配 Key / 429 太频繁 / 502 上游故障），缺省时用兜底文案
+  const [analysisErrorMsg, setAnalysisErrorMsg] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const analysisRef = useRef<HTMLDivElement>(null);
 
@@ -114,7 +116,11 @@ export default function HemingPage() {
         body: JSON.stringify({ chartA: cA, chartB: cB, question: q ?? undefined }),
       });
       if (res.status === 404) { setApiMissing(true); throw new Error('api-missing'); }
-      if (!res.ok || !res.body) throw new Error();
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null) as { message?: string } | null;
+        throw new Error(detail?.message ?? '');
+      }
+      if (!res.body) throw new Error('');
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -141,7 +147,9 @@ export default function HemingPage() {
       }
       // scroll to analysis
       setTimeout(() => analysisRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
-    } catch {
+    } catch (e) {
+      const msg = e instanceof Error && e.message !== 'api-missing' ? e.message : '';
+      setAnalysisErrorMsg(msg);
       setAnalysisError(true);
     } finally {
       setAnalyzing(false);
@@ -286,7 +294,7 @@ export default function HemingPage() {
             <div style={{ padding: '12px 16px', borderRadius: '10px', border: '1px solid var(--bdr)', background: 'var(--bg-card)', fontSize: '13px', color: 'var(--tx-2)', marginTop: '12px' }}>
               {apiMissing
                 ? '开源版不含合盘 AI 分析接口（/api/heming），需要你自己实现后才能用。两人的命盘可以分别到「排盘」页（/chart）查看。'
-                : '分析暂时不可用，请重试。'}
+                : analysisErrorMsg || '分析暂时不可用，请重试。'}
             </div>
           )}
         </div>

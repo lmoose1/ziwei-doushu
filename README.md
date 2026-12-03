@@ -580,7 +580,33 @@ npm test            # 排盘引擎回归（768 盘 × 紫微铁律、夏令时�
 
 每次 push 与 PR 都会在 GitHub Actions 上跑同一套（见 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）。
 
-> **注意：开源版不含后端 API 路由。**排盘、命盘展示、合盘起盘都在浏览器里用本仓库的引擎完成，**不需要任何 API Key**。AI 解读（`/api/interpret`）和合盘 AI 分析（`/api/heming`）需要你自己实现接口；没实现之前，这两处会直接提示「开源版不含该接口」，配置 API Key 也不会变成可用（#30 就是这个原因）。
+> **排盘不需要任何 Key。**排盘、命盘展示、合盘起盘都在浏览器里用本仓库的引擎完成。
+>
+> AI 解读（`/api/interpret`）与合盘 AI 分析（`/api/heming`）在本仓库已实现（见 [3.3](#33-ai-解读接口)），配一个 OpenAI 兼容的 Key 即可用；不配则这两处会明确提示「AI 解读未启用」，不会给出假解读。
+
+### 3.3 AI 解读接口
+
+两个路由，都是流式（`text/event-stream`，帧格式 `data: {"delta":{"text":"…"}}`，以 `data: [DONE]` 收尾）：
+
+| 路由 | 入参 | 说明 |
+|------|------|------|
+| `POST /api/interpret` | `{ chart, messages: [{role, content}] }` | 命盘解读／追问。命盘由前端用本仓库引擎算好后传上来，服务端只做「命盘 → 提示词 → 模型」 |
+| `POST /api/heming` | `{ chartA, chartB, question? }` | 双盘合盘分析 |
+
+配置任选一组（完整写法见 `.env.example`）：
+
+```bash
+# 预设供应商
+AI_PROVIDER=deepseek
+DEEPSEEK_API_KEY=sk-...
+
+# 或任意 OpenAI 兼容网关（优先于预设）
+AI_BASE_URL=https://your-provider/v1
+AI_API_KEY=...
+AI_MODEL=...
+```
+
+行为约定：缺 Key 回 `503 {"error":"ai_not_configured"}`、坏请求回 `400`、每分钟超过 `AI_RATE_LIMIT_PER_MIN`（默认 12）回 `429`；上游故障回 `502` 并带可读原因。提示词在 `lib/ai/prompt.ts`，命盘压缩成文本在 `lib/ai/chart-brief.ts`（12 宫全给，避免模型瞎猜），回归测试 `scripts/regression/ai-interpret-route.test.ts` 用本地假模型服务验证整条链路，不需要联网。
 
 ---
 
