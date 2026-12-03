@@ -1,6 +1,14 @@
 /**
- * 紫微斗数排盘算法 — 基于 iztro 开源库
+ * 紫微斗数排盘 — 安星内核来自 iztro（MIT），本文件负责口径校正与装配
  * https://github.com/SylarLong/iztro
+ *
+ * 分工（别把本文件当成「自己实现的安星算法」）：
+ *   · iztro：命宫/五行局/十四主星/辅煞/大限/流年
+ *   · 本文件：换年口径、亮度流派表、截空/旬空/大耗等口径补丁、十二宫装配、
+ *             借对宫、大限数组、命主身主
+ *
+ * 口径纪律：默认口径的每一处改动都必须能在古诀或《紫微斗数全书》里找到依据。
+ * 只凭「某软件截图」的改动不进默认口径 —— 2026-12 辛年魁钺即因此回退。
  */
 
 import { astro } from 'iztro';
@@ -29,6 +37,10 @@ import { DEFAULT_LEAP_MONTH } from './school-config';
 // ★ 抽成具名常量（2026-06-11）：供 setBrightnessSchool('default') 显式还原，根治「切流派后全局亮度泄漏」。
 //   必须完整覆盖全部 14 主星——流派表（schoolBrightnessTableToIztroFormat）覆写 14 主星，
 //   若此处缺某主星键，切流派后该星被污染却无键可盖回（实测：武曲/廉贞/巨门/破军 曾缺失）。
+/**
+ * @deprecated 留档用。2026-06-20 起全盘亮度统一由 SB_ 表（schoolStarBrightness）
+ * 给出，本表不再参与排盘，改它不会影响任何输出。
+ */
 const DEFAULT_BRIGHTNESS: Record<string, string[]> = {
     //            寅     卯     辰     巳     午     未     申     酉     戌     亥     子     丑
     // ── 紫微系六星 ──────────────────────────────────────────
@@ -47,8 +59,9 @@ const DEFAULT_BRIGHTNESS: Record<string, string[]> = {
     // 天府：辰宫 庙→旺、戌宫 庙→旺（全书：旺于辰戌午酉）
     '天府': ['庙','得','旺','得','旺','庙','得','旺','旺','得','庙','庙'],
     // 太阴：寅宫 旺→陷、酉宫 不→旺（全书：庙于亥子丑，旺于酉戌，陷于寅卯辰巳午）★ 重大修正
-    // ★ 2026-06-10 doctrine 复核（用户留言「太阳太阴庙旺有误」触发，详见 docs/audits/taiyin-brightness-review.md）：
-    //   善本《全书·诸星问答论·太阴》逐字（quanshu-juan1-source.ts）：「以卯辰巳午未为陷地，以酉戌亥子丑为得垣」
+    // ★ 2026-06-10 doctrine 复核（用户留言「太阳太阴庙旺有误」触发）：依据为《全书·诸星问答论·太阴》
+    //   善本逐字（quanshu-juan1-source.ts）：「以卯辰巳午未为陷地，以酉戌亥子丑为得垣」
+    //   （原审校文件 docs/audits/taiyin-brightness-review.md 未随仓库发布）
     //   → 午宫原值'不'与上行自引出处及善本两源皆抵触，系 05 月校订漏网，校订为'陷'。
     //   存疑保留：未宫善本作陷地、此表沿用'不'（通行庙旺表多不入陷，流派分歧）；寅宫善本未提，沿用 05 月校订'陷'。
     '太阴': ['陷','陷','陷','陷','陷','不','利','旺','旺','庙','庙','庙'],
@@ -87,11 +100,9 @@ const DEFAULT_BRIGHTNESS: Record<string, string[]> = {
     '破军': ['得','陷','旺','平','庙','旺','得','陷','旺','平','庙','旺'],
 };
 
-// 模块加载即写入默认亮度表 + 农历正月初一换年规则（astro.config 为全局副作用）
-astro.config({
-  yearDivide: 'normal',
-  brightness: DEFAULT_BRIGHTNESS,
-});
+// 模块加载即写入「农历正月初一换年」规则。astro.config 是全局副作用，但这里只写一项
+// 常量口径（运行期从不改动），因此不存在并发切换问题。亮度不进 config，见下方说明。
+astro.config({ yearDivide: 'normal' });
 
 // ─── 亮度流派切换（2026-05-12，金标准盘核对后引入）─────────────────────────
 // 默认 = 我们当前的自定义表（基于全书 + 金标准盘交叉验证）
@@ -111,10 +122,26 @@ export type SchoolBrightnessKind = 'default' | BrightnessSchool;
 //   「依据斗数全书 (默认)」（截图已存档）；会员发来的金标准盘
 //   53 颗星亮度与 QS 表 53/53 一致、与 XD2 只 44/53。6-20 那次改成 XD2 的「用户实证 27/27」是一台手选了
 //   现代修订亮度表（第二版）的机器，不是默认口径。流派切换只改此值（同步主辅煞，避免不一致）。
-let currentBrightSchool: BrightnessSchool = 'QS';
+/**
+ * 进程级「兜底」亮度流派。
+ *
+ * ⚠️ 只有在调用方没有传 generateChart(info, { brightnessSchool }) 时才用到这个值。
+ *    服务端/多用户场景必须走 per-call 参数，否则一个用户切了流派会串到同进程的
+ *    其他人（旧实现就是这个坑：模块级可变状态 + 全量生成的盘都读它）。
+ */
+let defaultBrightSchool: BrightnessSchool = 'QS';
 
+/** 默认亮度流派（斗数全书，主流排盘默认口径）。仅供展示/调试读取，不要依赖它做逻辑判断。 */
+export function getDefaultBrightnessSchool(): BrightnessSchool {
+  return defaultBrightSchool;
+}
+
+/**
+ * @deprecated 改为 `generateChart(info, { brightnessSchool: 'XD1' })` 传参。
+ * 本函数只改进程级兜底值，在服务端会把流派泄漏给同进程的其他请求。
+ */
 export function setBrightnessSchool(school: SchoolBrightnessKind): void {
-  currentBrightSchool = school === 'default' ? 'QS' : school;
+  defaultBrightSchool = school === 'default' ? 'QS' : school;
 }
 
 export type LunarMonthPolicy = 'split' | 'next-month' | 'prev-month' | 'origin-month';
@@ -327,29 +354,26 @@ function mapStarType(starName: string, iztroType: string): Star['type'] {
 
 // ─── 五行局名称 → 数字 ──────────────────────────────────────────
 function parseWuxingJu(name: string): number {
-  if (name.includes('二')) return 2;
-  if (name.includes('三')) return 3;
-  if (name.includes('四')) return 4;
-  if (name.includes('五')) return 5;
-  if (name.includes('六')) return 6;
-  return 3;
+  // 只接受「水二局/木三局/金四局/土五局/火六局」。匹配不到就抛错，
+  // 不能默认成木三局 —— 那会让一张错盘安静地流到用户手里。
+  const JU_BY_NAME: Record<string, number> = { 水二局: 2, 木三局: 3, 金四局: 4, 土五局: 5, 火六局: 6 };
+  const ju = JU_BY_NAME[name];
+  if (ju === undefined) throw new Error(`无法识别的五行局：${String(name)}`);
+  return ju;
 }
 
 // ─── 主函数：生成命盘 ────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────
-// 天魁天钺：不做派别搬宫，直接用 iztro 的排法（= 古诀口径）。
+// 天魁天钺：不再做「派别搬宫」。
 //
-// 历史：2026-05-30 曾按一张「金标准盘」截图把辛年魁钺对调（天魁寅 / 天钺午），
-// 当时的注释即写明「与主流口诀相反」，而注释引用的 docs/school-parity-report.md
-// 从未随仓库发布。复核四处独立依据，全部指向「魁午钺寅」：
-//   1. 〈紫微斗数全书〉「六辛逢马虎」—— 天魁午、天钺寅；
-//   2. 八字天乙贵人：辛年贵人在寅午，阳贵午（天魁）、阴贵寅（天钺）；
-//   3. iztro 原生排法（astro.bySolar）即魁午钺寅；
-//   4. 本仓库 constants.ts 的 TIANKUI_TABLE 辛年写的也是 [6,2]（午 / 寅），
-//      school-tables 里 KY_ARR2 / KY_ARR3 两套同样是 [7,3]（子起一，午 / 寅）。
-// 只有被当作默认的 KY_ARR1 那一行是 [3,7]，与上述四处全部相反，故删除搬宫。
-// 其余 9 个天干年 KY_ARR1 与 iztro 本就一致，无需补丁。
-// 影响面：农历年干为辛的盘在 1950–2026 全集中计 69,456 张（10.29%）。
+// 历史：2026-05-30 曾按一张「金标准盘」截图把辛年魁钺对调（天魁寅/天钺午），
+// 注释当时就写明「与主流口诀相反」。2026-12 复核结论：
+//   · 古诀「六辛逢马虎」+ 八字阳贵午/阴贵寅 → 辛年天魁在午、天钺在寅；
+//   · iztro（主流排盘）原生即魁午钺寅；
+//   · 本仓库 constants.ts 的 TIANKUI_TABLE 辛年也写的是 [6,2]（午/寅）——
+//     三处依据一致，只有那张截图相反，且支撑文件 docs/school-parity-report.md
+//     从未入库。故删除搬宫逻辑，回到古诀/iztro 口径。
+// 其余 9 个天干年，KY 表与 iztro 本就一致，无需补丁。
 // 回归：scripts/regression/kuiyue-xinnian.test.ts
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -363,10 +387,12 @@ export function schoolDahaoBranch(yearBranch: number): number {
   return yearBranch % 2 === 0 ? (suiPo + 1) % 12 : (suiPo + 11) % 12;
 }
 
-function pushNatalStar(palaces: Palace[], branch: number, name: string): void {
+function pushNatalStar(palaces: Palace[], branch: number, name: string, school: BrightnessSchool): void {
   const target = palaces.find((p) => p.branch === branch);
-  if (!target || target.stars.some((s) => s.name === name)) return;
-  const rb = schoolStarBrightness(name, branch, currentBrightSchool);
+  // 目标宫不存在 = 装配层出了问题，必须当场报错；静默跳过会产出一张「少了颗星」的盘。
+  if (!target) throw new Error(`安星失败：地支 ${BRANCHES[branch] ?? branch} 上没有宫位（星：${name}）`);
+  if (target.stars.some((s) => s.name === name)) return; // 已排过则不重复
+  const rb = schoolStarBrightness(name, branch, school);
   target.stars.push({
     name,
     type: mapStarType(name, ''),
@@ -375,8 +401,8 @@ function pushNatalStar(palaces: Palace[], branch: number, name: string): void {
   });
 }
 
-function applySchoolDahao(palaces: Palace[], yearBranch: number): void {
-  pushNatalStar(palaces, schoolDahaoBranch(yearBranch), '大耗');
+function applySchoolDahao(palaces: Palace[], yearBranch: number, school: BrightnessSchool): void {
+  pushNatalStar(palaces, schoolDahaoBranch(yearBranch), '大耗', school);
 }
 
 /**
@@ -385,30 +411,34 @@ function applySchoolDahao(palaces: Palace[], yearBranch: number): void {
  * 阳干截空落阳宫、副截落阴宫；阴干对调。iztro 一律截路=阳宫、空亡=阴宫，阴干要换宫。
  * 2026-08-14 金标准盘：辛丑巳截空/辰副截，己亥酉截空/申副截，乙巳未截空/午副截。
  */
-function applySchoolJiekong(palaces: Palace[], yearStem: number): void {
+function applySchoolJiekong(palaces: Palace[], yearStem: number, school: BrightnessSchool): void {
+  let renamed = 0;
   for (const p of palaces) {
     for (const s of p.stars) {
       if (s.name === '截路') s.name = '截空';
       else if (s.name === '空亡') s.name = '副截';
       else continue;
+      renamed++;
       // ★ 2026-10-20 改名后按新名字补亮度：iztro 原名查不到亮度，阳干年（不换宫、下面直接 return）
       //   截空 / 副截一直留白，主流排盘默认口径是有亮度的（真盘：丙寅 辰截空=陷、巳副截=庙）。阴干换宫后下面再按新宫重算。
-      const rb = schoolStarBrightness(s.name, p.branch, currentBrightSchool);
+      const rb = schoolStarBrightness(s.name, p.branch, school);
       s.brightness = rb ? mapBrightness(rb) : undefined;
       s.brightnessRaw = extractRawBrightness(rb);
     }
   }
+  // iztro 每年必定排一对截路/空亡；一颗都没改名说明装配层异常，不能当作「本年无截空」静默放过。
+  if (renamed === 0) throw new Error('安星失败：整盘找不到 截路/空亡，无法装配截空与副截');
   if (yearStem % 2 === 0) return;
   const jie = palaces.find((p) => p.stars.some((s) => s.name === '截空'));
   const fu = palaces.find((p) => p.stars.some((s) => s.name === '副截'));
-  if (!jie || !fu || jie === fu) return;
+  if (!jie || !fu || jie === fu) throw new Error('安星失败：阴干年的截空/副截不在两个不同宫位，无法对调');
   const jieStar = jie.stars.find((s) => s.name === '截空');
   const fuStar = fu.stars.find((s) => s.name === '副截');
-  if (!jieStar || !fuStar) return;
+  if (!jieStar || !fuStar) throw new Error('安星失败：截空/副截星对象丢失');
   jie.stars = jie.stars.filter((s) => s !== jieStar);
   fu.stars = fu.stars.filter((s) => s !== fuStar);
-  const rbJ = schoolStarBrightness('截空', fu.branch, currentBrightSchool);
-  const rbF = schoolStarBrightness('副截', jie.branch, currentBrightSchool);
+  const rbJ = schoolStarBrightness('截空', fu.branch, school);
+  const rbF = schoolStarBrightness('副截', jie.branch, school);
   jieStar.brightness = rbJ ? mapBrightness(rbJ) : undefined;
   jieStar.brightnessRaw = extractRawBrightness(rbJ);
   fuStar.brightness = rbF ? mapBrightness(rbF) : undefined;
@@ -418,18 +448,41 @@ function applySchoolJiekong(palaces: Palace[], yearStem: number): void {
 }
 
 /** 旬空成对（子丑/寅卯/辰巳/午未/申酉/戌亥）。副旬落在另一支：旬空阳支+1、阴支−1。 */
-function applySchoolFuxun(palaces: Palace[]): void {
+function applySchoolFuxun(palaces: Palace[], school: BrightnessSchool): void {
   const xun = palaces.find((p) => p.stars.some((s) => s.name === '旬空'));
-  if (!xun) return;
+  if (!xun) throw new Error('安星失败：整盘找不到旬空，无法装配副旬');
   const fu = xun.branch % 2 === 0 ? (xun.branch + 1) % 12 : (xun.branch + 11) % 12;
-  pushNatalStar(palaces, fu, '副旬');
+  pushNatalStar(palaces, fu, '副旬', school);
+}
+
+/**
+ * generateChart 的可选项。
+ *
+ * 所有会改变盘面口径的开关都走参数，不再依赖模块级可变状态：
+ * 服务端同一进程要同时服务不同流派的用户，全局变量必然串盘。
+ */
+export interface GenerateChartOptions {
+  /** 闰月归属口径，默认 DEFAULT_LEAP_MONTH（split，月中分界） */
+  leapMonth?: LunarMonthPolicy;
+  /** 亮度流派，默认取进程级兜底值（'QS' 斗数全书）。多用户场景请显式传。 */
+  brightnessSchool?: BrightnessSchool;
+  /**
+   * 以该公历年为「今年」计算虚岁与当前大限。
+   * 不传则用系统日期（iztro horoscope 原生口径）—— 同一输入跨天输出会变。
+   * 数据集 / 回归 / 快照类调用请显式传，否则「同一输入恒得同一输出」不成立。
+   */
+  asOfYear?: number;
 }
 
 export function generateChart(
   birthInfo: BirthInfo,
-  opts?: { leapMonth?: LunarMonthPolicy },
+  opts?: GenerateChartOptions,
 ): ZiweiChart {
   const { year, month, day, hour, gender } = birthInfo;
+  const school = opts?.brightnessSchool ?? defaultBrightSchool;
+  if (opts?.asOfYear !== undefined && !Number.isInteger(opts.asOfYear)) {
+    throw new RangeError(`asOfYear must be an integer year; received ${String(opts.asOfYear)}`);
+  }
   if (!Number.isInteger(hour) || hour < 0 || hour > 11) {
     throw new RangeError(`hour must be an integer branch index from 0 to 11; received ${hour}`);
   }
@@ -490,8 +543,8 @@ export function generateChart(
     const allStars: Star[] = [
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ...(p.majorStars ?? []).map((s: any) => {
-        // ★ 2026-06-20 全套对齐主流排盘口径:亮度统一查 SB_[currentBrightSchool] 表(全书派默认),不再用 iztro/善本表
-        const rb = schoolStarBrightness(s.name as string, branch, currentBrightSchool);
+        // ★ 2026-06-20 全套对齐主流排盘口径:亮度统一查 SB_[brightnessSchool] 表(全书派默认),不再用 iztro/善本表
+        const rb = schoolStarBrightness(s.name as string, branch, school);
         return {
           name:          s.name as string,
           type:          'major' as const,
@@ -503,7 +556,7 @@ export function generateChart(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ...(p.minorStars ?? []).map((s: any) => {
         // ★ 2026-06-20 辅星(左辅右弼天魁天钺禄存天马) + 煞星(火铃羊陀空劫) 同走 SB 表(同一套映射/索引)
-        const rb = schoolStarBrightness(s.name as string, branch, currentBrightSchool);
+        const rb = schoolStarBrightness(s.name as string, branch, school);
         return {
           name:          s.name as string,
           type:          mapStarType(s.name as string, s.type as string),
@@ -519,7 +572,7 @@ export function generateChart(
       ...(p.adjectiveStars ?? []).map((s: any) => {
         // ★ 2026-06-20 杂耀亮度对齐主流排盘口径：行号 = SB 亮度表 ID（SCHOOL_STAR_ID_TO_NAME 反查），
         //   落宫沿用 iztro（与金标准盘一致），金标准盘 24/24 验证。名字不在表里的杂耀 → undefined（留白，同现状）。
-        const rb = schoolStarBrightness(s.name as string, branch, currentBrightSchool);
+        const rb = schoolStarBrightness(s.name as string, branch, school);
         return {
           name:          s.name as string,
           type:          mapStarType(s.name as string, (s.type as string) ?? ''),
@@ -540,10 +593,13 @@ export function generateChart(
       }
     }
 
+    if (branch < 0) throw new Error(`装配失败：iztro 返回了未知地支「${String(p.earthlyBranch)}」`);
+    if (stem < 0) throw new Error(`装配失败：iztro 返回了未知天干「${String(p.heavenlyStem)}」`);
+
     const range = p.decadal?.range;
     return {
-      branch:        branch >= 0 ? branch : 0,
-      stem:          stem >= 0 ? stem : 0,
+      branch,
+      stem,
       name:          p.name as string,
       stars:         allStars,
       daXianAge:     range ? [range[0], range[1]] as [number, number] : undefined,
@@ -553,19 +609,27 @@ export function generateChart(
     };
   });
 
-  // 天魁天钺不再搬宫：iztro 原生即古诀口径（辛年魁午钺寅），见上方说明。
+  // 天魁天钺不再做搬宫：iztro 原生即古诀口径（辛年魁午钺寅），见文件上方说明。
+  // 若将来要支持真正的魁钺流派差异，请做成 GenerateChartOptions 里的显式开关，
+  // 不要按生年干偷偷换宫。
 
   // ── 当前年龄 & 大限 ──
   // ★ 用 iztro horoscope.age.nominalAge（中国虚岁口径，与 daXianAge 范围一致）
   // 旧实现 `currentYear - year` 是年份差（少 1），导致大限边界年份错位 → 用户感觉
   // "大限没走对，似乎还在走上一个大限"。统一用 iztro 自身口径修复。
   let currentAge: number;
-  try {
-    const horo = (astrolabe as unknown as { horoscope: () => { age: { nominalAge: number } } }).horoscope();
-    currentAge = horo.age.nominalAge;
-  } catch {
-    // fallback：iztro 接口异常时回退到虚岁推导
-    currentAge = new Date().getFullYear() - year + 1;
+  if (opts?.asOfYear !== undefined) {
+    // 显式参考年：跨天可复现（数据集、快照、回归都用这条）
+    currentAge = opts.asOfYear - year + 1;
+  } else {
+    try {
+      const horo = (astrolabe as unknown as { horoscope: () => { age: { nominalAge: number } } }).horoscope();
+      currentAge = horo.age.nominalAge;
+    } catch (err) {
+      // 回退到虚岁推导会让「当前大限」悄悄错一岁，至少要留下痕迹
+      console.warn('[ziwei] horoscope() 失败，回退为虚岁推导：', err);
+      currentAge = new Date().getFullYear() - year + 1;
+    }
   }
 
   palaces.forEach(p => {
@@ -592,12 +656,15 @@ export function generateChart(
   // ── 关键宫支 ──
   const mingGongBranch = BRANCHES.indexOf(astrolabe.earthlyBranchOfSoulPalace as string);
   const shenGongBranch = BRANCHES.indexOf(astrolabe.earthlyBranchOfBodyPalace as string);
+  if (mingGongBranch < 0) throw new Error(`装配失败：命宫地支无法识别「${String(astrolabe.earthlyBranchOfSoulPalace)}」`);
+  if (shenGongBranch < 0) throw new Error(`装配失败：身宫地支无法识别「${String(astrolabe.earthlyBranchOfBodyPalace)}」`);
   const wuxingJuName   = astrolabe.fiveElementsClass as string;
   const wuxingJu       = parseWuxingJu(wuxingJuName);
 
   // ── 紫微星位置 ──
   const ziweiPalace = palaces.find(p => p.stars.some(s => s.name === '紫微' && s.type === 'major'));
-  const ziweiPos    = ziweiPalace?.branch ?? 0;
+  if (!ziweiPalace) throw new Error('装配失败：整盘找不到紫微星');
+  const ziweiPos = ziweiPalace.branch;
 
   // ── 大限数组（倪师《天纪》正统：四化永远固定，大限只看宫位移动）──
   // 不再生成 daXians[].siHua / stemIndex / stemName（飞星派字段已下线）
@@ -621,20 +688,20 @@ export function generateChart(
   const lunarInfo = getLunarInfo(year, month, day, hour, leapMode);
 
   // ★ 2026-08-14 金标准盘核对：截空/副截阴干对调 + 年支大耗 + 旬空成对副旬
-  applySchoolJiekong(palaces, lunarInfo.yearStem);
-  applySchoolDahao(palaces, lunarInfo.yearBranch);
-  applySchoolFuxun(palaces);
+  applySchoolJiekong(palaces, lunarInfo.yearStem, school);
+  applySchoolDahao(palaces, lunarInfo.yearBranch, school);
+  applySchoolFuxun(palaces, school);
 
   // ── 命主 / 身主 / 阴阳性别 ──
-  const mingZhu = calcMingZhu(mingGongBranch >= 0 ? mingGongBranch : 0);
+  const mingZhu = calcMingZhu(mingGongBranch);
   const shenZhu = calcShenZhu(lunarInfo.yearBranch);
   const yinYangGender = calcYinYangGender(lunarInfo.yearStem, gender);
 
   return {
     birthInfo: chartBirthInfo,
     lunarInfo,
-    mingGongBranch: mingGongBranch >= 0 ? mingGongBranch : 0,
-    shenGongBranch: shenGongBranch >= 0 ? shenGongBranch : 0,
+    mingGongBranch,
+    shenGongBranch,
     wuxingJu,
     wuxingJuName,
     ziweiPos,
