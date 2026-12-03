@@ -12,7 +12,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateChart } from '../../lib/ziwei/algorithm';
 
-let lastBody: { model?: string; messages?: { role: string; content: string }[] } = {};
+let lastBody: { model?: string; messages?: { role: string; content: string }[]; reasoning_effort?: string } = {};
 /** 置 true 后假服务只发 reasoning 不发 content，用来验证「空正文兜底」 */
 let reasoningOnly = false;
 
@@ -72,6 +72,22 @@ async function main() {
     assert.ok(sys.includes(kw), `system 提示缺 ${kw}`);
   }
   assert.equal(lastBody.messages?.length, 2, 'system + 1 条用户消息');
+
+  // 推理型模型的思考开关必须真的传出去
+  process.env.AI_REASONING_EFFORT = 'none';
+  await interpret(new Request('http://localhost/api/interpret', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chart, messages: [{ role: 'user', content: '看命格' }] }),
+  }));
+  assert.equal(lastBody.reasoning_effort, 'none', 'AI_REASONING_EFFORT 应透传到请求体');
+  delete process.env.AI_REASONING_EFFORT;
+  await interpret(new Request('http://localhost/api/interpret', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chart, messages: [{ role: 'user', content: '看命格' }] }),
+  }));
+  assert.equal(lastBody.reasoning_effort, undefined, '未配置时不应带该字段');
 
   // ── 2) 坏命盘 ───────────────────────────────────────────────
   res = await interpret(new Request('http://localhost/api/interpret', {

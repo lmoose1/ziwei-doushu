@@ -11,6 +11,8 @@ import { clientIp, consumeRate, validateChart } from '../../../lib/ai/guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// 流式解读实测 20–55 秒；不显式声明会落到更短的上限，被截断时前端拿不到 [DONE]
+export const maxDuration = 60;
 
 const DEFAULT_QUESTION =
   '请分析这两张盘的合盘关系：彼此的性格互补与冲突、相处中最容易出问题的地方，以及具体可行的相处建议。';

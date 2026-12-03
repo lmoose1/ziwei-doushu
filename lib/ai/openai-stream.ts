@@ -48,6 +48,8 @@ export async function openChatStream(
         stream: true,
         temperature: cfg.temperature,
         max_tokens: cfg.maxTokens,
+        // 只有显式配置时才带：部分供应商不认识这个字段
+        ...(cfg.reasoningEffort ? { reasoning_effort: cfg.reasoningEffort } : {}),
       }),
       signal,
     });

@@ -606,6 +606,8 @@ AI_API_KEY=...
 AI_MODEL=...
 ```
 
+推理型模型（deepseek-v4.1、qwen3 这类先「思考」再作答的）请设 `AI_REASONING_EFFORT=none`：不设的话，思考阶段会占用几十秒且吃掉 token 预算，实测首字 15 秒、偶尔正文被截为空；设成 `none` 后首字约 5 秒。路由已声明 `maxDuration = 60`。
+
 行为约定：缺 Key 回 `503 {"error":"ai_not_configured"}`、坏请求回 `400`、每分钟超过 `AI_RATE_LIMIT_PER_MIN`（默认 12）回 `429`；上游故障回 `502` 并带可读原因。提示词在 `lib/ai/prompt.ts`，命盘压缩成文本在 `lib/ai/chart-brief.ts`（12 宫全给，避免模型瞎猜），回归测试 `scripts/regression/ai-interpret-route.test.ts` 用本地假模型服务验证整条链路，不需要联网。
 
 ---

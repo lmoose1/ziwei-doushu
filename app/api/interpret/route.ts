@@ -14,6 +14,8 @@ import { clientIp, consumeRate, normalizeMessages, validateChart } from '../../.
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// 流式解读实测 20–55 秒；不显式声明会落到更短的上限，被截断时前端拿不到 [DONE]
+export const maxDuration = 60;
 
 function json(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {

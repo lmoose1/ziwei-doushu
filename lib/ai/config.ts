@@ -14,6 +14,13 @@ export interface AIConfig {
   /** 单次请求最大 token，默认 2000 */
   maxTokens: number;
   temperature: number;
+  /**
+   * 推理型模型的思考强度：none / low / medium / high。
+   * 不设则不传该字段（兼容不接受它的供应商）。
+   * 设成 none 可让 deepseek-v4.1、qwen3 这类模型跳过思考直接出正文——
+   * 实测首字从 15s 降到 5s，且不再出现「思考吃光 token、正文为空」。
+   */
+  reasoningEffort?: string;
 }
 
 /**
@@ -86,6 +93,7 @@ export function resolveAIConfig(): AIConfig | null {
     // 正文被截断成空字符串，所以默认给到 3000；可用 AI_MAX_TOKENS 覆盖。
     maxTokens: num('AI_MAX_TOKENS', 3000),
     temperature: num('AI_TEMPERATURE', 0.7),
+    reasoningEffort: env('AI_REASONING_EFFORT'),
   };
 }
 
